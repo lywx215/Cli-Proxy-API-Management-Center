@@ -97,6 +97,9 @@ const normalizeAuthIndex = (value: unknown): string | undefined => {
   return trimmed ? trimmed : undefined;
 };
 
+export const readProviderAuthIndex = (record: Record<string, unknown> | null | undefined) =>
+  normalizeAuthIndex(record?.auth_index) ?? normalizeAuthIndex(record?.['auth-index']);
+
 const normalizeApiKeyEntry = (entry: unknown): ApiKeyEntry | null => {
   if (entry === undefined || entry === null) return null;
   const record = isRecord(entry) ? entry : null;
@@ -180,8 +183,17 @@ const normalizeProviderKeyConfig = (item: unknown): ProviderKeyConfig | null => 
   if (models.length) config.models = models;
   const excludedModels = normalizeExcludedModels(record?.['excluded-models']);
   if (excludedModels.length) config.excludedModels = excludedModels;
-  const authIndex = normalizeAuthIndex(record?.['auth-index']);
+  const authIndex = readProviderAuthIndex(record);
   if (authIndex) config.authIndex = authIndex;
+  const projectValue = record?.['project-id'];
+  const projectId =
+    typeof projectValue === 'string' ||
+    (typeof projectValue === 'number' && Number.isSafeInteger(projectValue) && projectValue >= 0)
+      ? normalizePrefix(projectValue)
+      : undefined;
+  const location = normalizePrefix(record?.location);
+  if (projectId) config.projectId = projectId;
+  if (location) config.location = location.toLowerCase();
 
   const cloakRaw = record?.cloak;
   if (isRecord(cloakRaw)) {

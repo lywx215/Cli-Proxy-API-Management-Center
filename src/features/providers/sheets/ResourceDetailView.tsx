@@ -4,6 +4,8 @@ import { IconCheck, IconX } from '@/components/ui/icons';
 import { getProviderTotalStats, type ProviderRecentUsageMap } from '@/components/providers/utils';
 import type { OpenAIProviderConfig } from '@/types';
 import { maskApiKey } from '@/utils/format';
+import type { VertexRegionCatalog } from '@/services/api/vertexRegions';
+import type { ModelAlias, ProviderKeyConfig } from '@/types';
 import {
   getSponsorProviderDefinition,
   isMultiProtocolSponsorBrand,
@@ -12,10 +14,14 @@ import {
 } from '../sponsorDefinitions';
 import type { ProviderResource, SponsorProviderRaw } from '../types';
 import styles from './forms/sharedForm.module.scss';
+import { VertexModelProbePanel } from './VertexModelProbePanel';
 
 interface ResourceDetailViewProps {
   resource: ProviderResource;
   usageByProvider?: ProviderRecentUsageMap;
+  vertexCatalog?: VertexRegionCatalog | null;
+  mutationDisabled?: boolean;
+  onApplyVertexModels?: (additions: ModelAlias[], revision: string) => Promise<void>;
 }
 
 const sponsorProtocolEntryKey = (protocol: string): string => {
@@ -24,7 +30,13 @@ const sponsorProtocolEntryKey = (protocol: string): string => {
   return `${protocol}Entries`;
 };
 
-export function ResourceDetailView({ resource, usageByProvider }: ResourceDetailViewProps) {
+export function ResourceDetailView({
+  resource,
+  usageByProvider,
+  vertexCatalog = null,
+  mutationDisabled = false,
+  onApplyVertexModels,
+}: ResourceDetailViewProps) {
   const { t } = useTranslation();
 
   if (isMultiProtocolSponsorBrand(resource.brand)) {
@@ -103,7 +115,9 @@ export function ResourceDetailView({ resource, usageByProvider }: ResourceDetail
 
   const primary: Array<[string, string]> = [
     ['identifier', resource.identifier],
-    ['baseUrl', resource.baseUrl ?? t('providersPage.status.notSet')],
+    ...(resource.projectId && resource.location
+      ? ([['projectId', resource.projectId], ['location', resource.location]] as Array<[string, string]>)
+      : ([['baseUrl', resource.baseUrl ?? t('providersPage.status.notSet')]] as Array<[string, string]>)),
     ['proxyUrl', resource.proxyUrl ?? t('providersPage.status.notSet')],
     ['prefix', resource.prefix ?? t('providersPage.status.none')],
     ['models', String(resource.modelCount)],
@@ -129,11 +143,27 @@ export function ResourceDetailView({ resource, usageByProvider }: ResourceDetail
       <dl className={styles.dl}>
         {primary.map(([key, value]) => (
           <div key={key}>
-            <dt className={styles.dt}>{t(`providersPage.detail.fields.${key}`)}</dt>
+            <dt className={styles.dt}>
+              {key === 'projectId'
+                ? t('vertex_regions.project_id')
+                : key === 'location'
+                  ? t('vertex_regions.location')
+                  : t(`providersPage.detail.fields.${key}`)}
+            </dt>
             <dd className={styles.dd}>{value}</dd>
           </div>
         ))}
       </dl>
+
+      {resource.projectId && resource.location && onApplyVertexModels ? (
+        <VertexModelProbePanel
+          key={resource.id}
+          config={resource.raw as ProviderKeyConfig}
+          catalog={vertexCatalog}
+          disabled={mutationDisabled}
+          onApply={onApplyVertexModels}
+        />
+      ) : null}
 
       {openaiConfig && apiKeyEntries.length > 0 ? (
         <div className={styles.apiKeyEntriesSection}>

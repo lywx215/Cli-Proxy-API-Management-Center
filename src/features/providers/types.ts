@@ -99,6 +99,8 @@ export interface ProviderResource {
   apiKey: string | null;
   authIndex: string | null;
   baseUrl: string | null;
+  projectId?: string;
+  location?: string;
   proxyUrl: string | null;
   prefix: string | null;
   modelCount: number;
@@ -215,6 +217,10 @@ export interface ProviderEntryFormInput extends ProviderBehaviorOptions {
   /** Temporary selection for connectivity tests only; never persisted in backend config. */
   testModel?: string;
   apiKeyEntries?: ApiKeyEntryInput[];
+  vertexProject?: {
+    projectId: string;
+    routes: Array<{ location: string; models: ModelEntryInput[] }>;
+  };
   /** APIKEY.FUN stores one grouped key per platform protocol. */
   sponsorKeyEntries?: SponsorKeyEntryInput[];
 }

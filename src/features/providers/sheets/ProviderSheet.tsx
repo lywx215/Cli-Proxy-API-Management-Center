@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { Sheet } from '@/components/ui/Sheet';
 import { IconLoader2, IconPencil } from '@/components/ui/icons';
 import type { ProviderRecentUsageMap } from '@/components/providers/utils';
+import type { ModelAlias } from '@/types';
 import { useNotificationStore } from '@/stores';
 import { PROVIDER_DESCRIPTORS } from '../descriptors';
 import { isMultiProtocolSponsorBrand } from '../sponsorDefinitions';
 import type { ProviderBrand, ProviderEntryFormInput, ProviderResource } from '../types';
 import type { UseProviderWorkbenchResult } from '../useProviderWorkbench';
+import { useVertexRegionCatalog } from '../useVertexRegionCatalog';
 import { BaseProviderForm } from './forms/BaseProviderForm';
 import { ResourceDetailView } from './ResourceDetailView';
 import { SponsorProviderForm } from './forms/SponsorProviderForm';
@@ -54,6 +56,7 @@ export function ProviderSheet({
   const formId = useId();
   const [submitting, setSubmitting] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  const vertexCatalog = useVertexRegionCatalog(state.open && state.brand === 'vertex');
 
   // Reset dirty flag whenever the sheet is closed or the editing target
   // (brand / resource / mode) changes — the child form will re-mount and
@@ -135,12 +138,31 @@ export function ProviderSheet({
     [isDirty, mutationDisabled, onUpdated, state.resource, workbench]
   );
 
+  const applyVertexModels = async (additions: ModelAlias[], revision: string) => {
+    if (!state.resource || mutationDisabled) return;
+    setSubmitting(true);
+    try {
+      await workbench.applyVertexModelSuggestions(state.resource, additions, revision);
+      onUpdated();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const renderBody = () => {
     if (state.mode === 'detail') {
       if (!state.resource) {
         return null;
       }
-      return <ResourceDetailView resource={state.resource} usageByProvider={usageByProvider} />;
+      return (
+        <ResourceDetailView
+          resource={state.resource}
+          usageByProvider={usageByProvider}
+          vertexCatalog={vertexCatalog}
+          mutationDisabled={formMutating}
+          onApplyVertexModels={applyVertexModels}
+        />
+      );
     }
     const formKey = `${state.brand}:${state.resource?.id ?? 'new'}:${state.mode}`;
     if (isMultiProtocolSponsorBrand(state.brand)) {
@@ -165,6 +187,7 @@ export function ProviderSheet({
         mode={state.mode}
         mutating={formMutating}
         formId={formId}
+        vertexCatalog={vertexCatalog}
         onSubmit={state.mode === 'create' ? handleCreate : handleUpdate}
         onDirtyChange={handleDirtyChange}
       />

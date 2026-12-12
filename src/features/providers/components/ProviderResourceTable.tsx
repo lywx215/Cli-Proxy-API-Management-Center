@@ -222,6 +222,9 @@ export function ProviderResourceTable({
     if (isSponsorResource(r)) {
       return <span className={styles.baseUrl}>{renderProtocolSummary(r)}</span>;
     }
+    if (r.projectId && r.location) {
+      return <span className={styles.baseUrl}>{r.projectId} · {r.location}</span>;
+    }
     if (r.brand === 'claude' && !r.baseUrl) {
       return (
         <span className={styles.baseUrl}>

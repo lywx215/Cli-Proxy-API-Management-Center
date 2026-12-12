@@ -6,9 +6,11 @@ import { mergeDiscoveredModels } from '@/features/providers/modelEntries';
 import type { OpenAIProviderConfig, ProviderKeyConfig } from '@/types';
 
 const originalGet = apiClient.get;
+const originalGetRaw = apiClient.getRaw;
 const originalPut = apiClient.put;
 afterEach(() => {
   apiClient.get = originalGet;
+  apiClient.getRaw = originalGetRaw;
   apiClient.put = originalPut;
 });
 
@@ -19,6 +21,10 @@ function backend(family: ProviderFamily, group: Record<string, unknown>) {
     routing: { cooldown: { 'disable-cooling': true } },
     'api-keys': { [family]: [structuredClone(stored)] },
   })) as typeof apiClient.get;
+  apiClient.getRaw = (async (url: string) => ({
+    data: await apiClient.get(url),
+    headers: { etag: '"fixture"' },
+  })) as typeof apiClient.getRaw;
   apiClient.put = (async (path: string, value: unknown) => {
     expect(path).toBe(`/config/api-keys/${family}`);
     writes.push(value);

@@ -1,6 +1,20 @@
 import type { AuthFileItem } from '@/types';
 
-export const ENTERPRISE_REGIONS = ['global', 'us', 'eu', 'ca', 'au', 'in', 'kr', 'sg'] as const;
+const globalEndpoint = 'https://discoveryengine.googleapis.com';
+const regionEndpoints = new Map([
+  ['global', globalEndpoint],
+  ['us', 'https://us-discoveryengine.googleapis.com'],
+  ['eu', 'https://eu-discoveryengine.googleapis.com'],
+  ['ca', 'https://ca-discoveryengine.googleapis.com'],
+  ['au', 'https://au-discoveryengine.googleapis.com'],
+  ['in', 'https://in-discoveryengine.googleapis.com'],
+  ['kr', 'https://kr-discoveryengine.googleapis.com'],
+  ['sg', 'https://sg-discoveryengine.googleapis.com'],
+  ['br', 'https://br-discoveryengine.googleapis.com'],
+  ['asia-northeast1', 'https://asia-northeast1-discoveryengine.googleapis.com'],
+  ['europe-west2', 'https://europe-west2-discoveryengine.googleapis.com'],
+]);
+export const ENTERPRISE_REGIONS: readonly string[] = [...regionEndpoints.keys()];
 export const ENTERPRISE_RESOURCE_FIELDS = [
   'projectId',
   'location',
@@ -23,33 +37,14 @@ export function enterpriseResources(
 }
 
 export function enterpriseRegionOptions(current: string) {
-  const values: readonly string[] = ENTERPRISE_REGIONS.includes(
-    current as (typeof ENTERPRISE_REGIONS)[number]
-  )
+  const values = regionEndpoints.has(current)
     ? ENTERPRISE_REGIONS
     : [current, ...ENTERPRISE_REGIONS];
   return values.map((value) => ({ value, label: value }));
 }
 
 export function enterpriseRegionEndpoint(region: string): string {
-  switch (region) {
-    case 'us':
-      return 'https://us-discoveryengine.googleapis.com';
-    case 'eu':
-      return 'https://eu-discoveryengine.googleapis.com';
-    case 'ca':
-      return 'https://ca-discoveryengine.googleapis.com';
-    case 'au':
-      return 'https://au-discoveryengine.googleapis.com';
-    case 'in':
-      return 'https://in-discoveryengine.googleapis.com';
-    case 'kr':
-      return 'https://kr-discoveryengine.googleapis.com';
-    case 'sg':
-      return 'https://sg-discoveryengine.googleapis.com';
-    default:
-      return 'https://discoveryengine.googleapis.com';
-  }
+  return regionEndpoints.get(region) ?? globalEndpoint;
 }
 
 export function sameEnterpriseResources(a: EnterpriseResources, b: EnterpriseResources) {

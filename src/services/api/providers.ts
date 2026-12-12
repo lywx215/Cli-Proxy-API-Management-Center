@@ -2,8 +2,9 @@ import { useAuthStore } from '@/stores/useAuthStore';
 import { apiClient } from './client';
 import { guardConfigConnection } from './configValue';
 import { isRecord } from '@/utils/helpers';
-import { normalizeApiKeyEntry, normalizeProviderGroups } from './transformers';
+import { normalizeApiKeyEntry, normalizeProviderGroups, readProviderAuthIndex } from './transformers';
 import { serializeModelOptions } from './providerModels';
+import { vertexRegionsApi } from './vertexRegions';
 import type {
   GeminiKeyConfig,
   OpenAIProviderConfig,
@@ -153,11 +154,14 @@ const serializeVertexKey = (config: ProviderKeyConfig) => {
   if (config.weight !== undefined) payload.weight = config.weight;
   if (config.prefix?.trim()) payload.prefix = config.prefix.trim();
   if (config.baseUrl) payload['base-url'] = config.baseUrl;
+  if (config.projectId?.trim()) payload['project-id'] = config.projectId.trim();
+  if (config.location?.trim()) payload.location = config.location.trim().toLowerCase();
   if (config.proxyUrl) payload['proxy-url'] = config.proxyUrl;
   const headers = serializeHeaders(config.headers);
   if (headers) payload.headers = headers;
   const models = serializeVertexModelAliases(config.models);
-  if (models && models.length) payload.models = models;
+  if (config.projectId || config.location) payload.models = models ?? [];
+  else if (models?.length) payload.models = models;
   if (config.excludedModels && config.excludedModels.length) {
     payload['excluded-models'] = config.excludedModels;
   }
@@ -258,6 +262,29 @@ const getGroups = async (family: ProviderFamily) => {
     throw conflict();
   return readProviderGroups(raw, family);
 };
+
+const getVertexSnapshot = async (signal?: AbortSignal) => {
+  const assertConnection = guardConfigConnection();
+  const response = await apiClient.getRaw('/config', { signal });
+  assertConnection();
+  const header: unknown = response.headers.etag;
+  const etag = typeof header === 'string' && header ? header : undefined;
+  const groups = readProviderGroups(response.data, 'vertex');
+  if (
+    !etag &&
+    groups.some((group) =>
+      (group.keys as unknown[]).some(
+        (key) => isRecord(key) && (key['project-id'] || key.location)
+      )
+    )
+  ) {
+    throw conflict();
+  }
+  return { groups, etag, assertConnection };
+};
+
+const isProjectVertexKey = (config: ProviderKeyConfig): boolean =>
+  Boolean(config.projectId || config.location);
 // Remove the old UI-only field at known config locations, not inside opaque
 // user maps such as headers. Raw snapshots otherwise preserve unknown fields.
 const removeTestModel = (value: Record<string, unknown>) => {
@@ -272,15 +299,22 @@ const cleanModelTestFields = (value: Record<string, unknown>) => {
     models: value.models.map((model) => (isRecord(model) ? removeTestModel(model) : model)),
   };
 };
-const putGroups = (family: ProviderFamily, groups: Record<string, unknown>[]) =>
+const putGroups = (family: ProviderFamily, groups: Record<string, unknown>[], etag?: string) =>
   apiClient.put(
     `/config/api-keys/${family}`,
     groups.map((group) => ({
       ...cleanModelTestFields(family === 'openai-compatibility' ? removeTestModel(group) : group),
-      keys: (group.keys as unknown[]).map((key) =>
-        isRecord(key) ? cleanModelTestFields(key) : key
-      ),
-    }))
+      keys: (group.keys as unknown[]).map((key) => {
+        if (!isRecord(key)) return key;
+        const next = cleanModelTestFields(key);
+        if (family !== 'vertex' || etag === undefined) return next;
+        const writable = { ...next };
+        delete writable['auth-index'];
+        delete writable.auth_index;
+        return writable;
+      }),
+    })),
+    etag === undefined ? undefined : { headers: { 'If-Match': etag } }
   );
 
 /** Locate by persisted snapshot, never by flattened row index. Refuse ambiguous duplicates. */
@@ -418,35 +452,47 @@ const preserveModelMetadata = (
 const findKeySource = (
   groups: Record<string, unknown>[],
   apiKey: string,
-  baseUrl?: string
+  baseUrl?: string,
+  legacyVertexOnly = false
 ): ProviderSource => {
   const matches = (normalizeProviderGroups(groups) as KeyConfig[]).filter(
-    (c) => c.apiKey === apiKey && (c.baseUrl ?? '') === (baseUrl ?? '')
+    (c) =>
+      c.apiKey === apiKey &&
+      (c.baseUrl ?? '') === (baseUrl ?? '') &&
+      (!legacyVertexOnly || !isProjectVertexKey(c))
   );
   if (matches.length !== 1 || !matches[0].source) throw conflict();
   return matches[0].source;
 };
-const createKey = async (family: ProviderFamily, config: KeyConfig) => {
-  const groups = await getGroups(family);
-  const payload = keySerializer(family)(config);
-  const baseUrl = payload['base-url'];
-  delete payload['base-url'];
+const createKeys = async (family: ProviderFamily, configs: KeyConfig[]) => {
+  const snapshot = family === 'vertex' ? await getVertexSnapshot() : null;
+  if (family === 'vertex' && configs.some(isProjectVertexKey) && !snapshot?.etag) throw conflict();
+  const groups = snapshot?.groups ?? (await getGroups(family));
   const names = new Set(groups.map((g) => g.name));
   let number = groups.length + 1;
-  while (names.has(`${family}-${number}`)) number++;
-  await putGroups(family, [
-    ...groups,
-    { name: `${family}-${number}`, ...(baseUrl ? { 'base-url': baseUrl } : {}), keys: [payload] },
-  ]);
+  const additions = configs.map((config) => {
+    const payload = keySerializer(family)(config);
+    const baseUrl = payload['base-url'];
+    delete payload['base-url'];
+    while (names.has(`${family}-${number}`)) number++;
+    return {
+      name: `${family}-${number++}`,
+      ...(baseUrl ? { 'base-url': baseUrl } : {}),
+      keys: [payload],
+    };
+  });
+  snapshot?.assertConnection();
+  await putGroups(family, [...groups, ...additions], snapshot?.etag);
+  snapshot?.assertConnection();
 };
-const updateKey = async (
-  family: ProviderFamily,
-  apiKey: string,
-  baseUrl: string | undefined,
-  config: KeyConfig
+
+const createKey = (family: ProviderFamily, config: KeyConfig) => createKeys(family, [config]);
+
+const locateProviderKey = (
+  groups: Record<string, unknown>[],
+  source: ProviderSource,
+  expectedAuthIndex?: string
 ) => {
-  const groups = await getGroups(family);
-  const source = config.source ?? findKeySource(groups, apiKey, baseUrl);
   const index = locateProviderGroup(groups, source);
   const group = groups[index];
   const keys = [...(group.keys as Record<string, unknown>[])];
@@ -457,10 +503,40 @@ const updateKey = async (
     : keys.flatMap((key, i) => (equal(key, originalKeys[source.keyIndex!]) ? [i] : []));
   if (matches.length !== 1) throw conflict();
   const keyIndex = matches[0];
+  if (expectedAuthIndex && readProviderAuthIndex(keys[keyIndex]) !== expectedAuthIndex) {
+    throw conflict();
+  }
+  return { index, group, keys, keyIndex };
+};
+
+const updateKey = async (
+  family: ProviderFamily,
+  apiKey: string,
+  baseUrl: string | undefined,
+  config: KeyConfig,
+  expectedRevision?: string
+) => {
+  const snapshot = family === 'vertex' ? await getVertexSnapshot() : null;
+  const groups = snapshot?.groups ?? (await getGroups(family));
+  if (
+    (snapshot && isProjectVertexKey(config) && (!snapshot.etag || !config.source)) ||
+    (expectedRevision && !snapshot?.etag)
+  ) {
+    throw conflict();
+  }
+  const source = config.source ?? findKeySource(groups, apiKey, baseUrl, family === 'vertex');
+  const { index, group, keys, keyIndex } = locateProviderKey(
+    groups,
+    source,
+    snapshot ? config.authIndex : undefined
+  );
   const original = (normalizeProviderGroups([group]) as KeyConfig[]).find(
     (c) => c.source?.keyIndex === keyIndex
   );
   if (!original) throw conflict();
+  if (family === 'vertex' && isProjectVertexKey(original) && !isProjectVertexKey(config)) {
+    throw conflict();
+  }
   const serialize = keySerializer(family);
   const before = serialize(original);
   const after = serialize(config);
@@ -487,26 +563,34 @@ const updateKey = async (
   // Response metadata belongs to credentials, not arbitrary nested maps such as headers.
   delete keys[keyIndex]['auth-index'];
   groups[index] = { ...nextGroup, keys };
-  await putGroups(family, groups);
+  snapshot?.assertConnection();
+  // A preview is valid for the tested revision, even if a more recent config can be read.
+  const etag = expectedRevision ? `"${expectedRevision}"` : snapshot?.etag;
+  await putGroups(family, groups, etag);
+  snapshot?.assertConnection();
 };
 const deleteKey = async (
   family: ProviderFamily,
   apiKey: string,
   baseUrl?: string,
-  expected?: ProviderSource
+  expected?: ProviderSource,
+  vertexConfig?: ProviderKeyConfig
 ) => {
-  const groups = await getGroups(family);
-  const source = expected ?? findKeySource(groups, apiKey, baseUrl);
-  const index = locateProviderGroup(groups, source);
-  const originalKeys = source.group.keys;
-  if (source.keyIndex === undefined || !Array.isArray(originalKeys)) throw conflict();
-  const keys = groups[index].keys as unknown[];
-  const matches = equal(groups[index], source.group)
-    ? [source.keyIndex]
-    : keys.flatMap((key, i) => (equal(key, originalKeys[source.keyIndex!]) ? [i] : []));
-  if (matches.length !== 1) throw conflict();
-  groups[index] = { ...groups[index], keys: keys.filter((_, i) => i !== matches[0]) };
-  await putGroups(family, groups);
+  const snapshot = family === 'vertex' ? await getVertexSnapshot() : null;
+  const groups = snapshot?.groups ?? (await getGroups(family));
+  if (snapshot && vertexConfig && isProjectVertexKey(vertexConfig) && (!snapshot.etag || !expected)) {
+    throw conflict();
+  }
+  const source = expected ?? findKeySource(groups, apiKey, baseUrl, family === 'vertex');
+  const { index, group, keys, keyIndex } = locateProviderKey(
+    groups,
+    source,
+    snapshot ? vertexConfig?.authIndex : undefined
+  );
+  groups[index] = { ...group, keys: keys.filter((_, i) => i !== keyIndex) };
+  snapshot?.assertConnection();
+  await putGroups(family, groups, snapshot?.etag);
+  snapshot?.assertConnection();
 };
 const serializeOpenAIGroup = serializeOpenAIProvider;
 const findOpenAISource = (groups: Record<string, unknown>[], source?: ProviderSource): number => {
@@ -546,10 +630,39 @@ export const providersApi = {
   deleteClaudeConfig: (apiKey: string, baseUrl?: string, source?: ProviderSource) =>
     deleteKey('claude', apiKey, baseUrl, source),
   createVertexConfig: (config: ProviderKeyConfig) => createKey('vertex', config),
-  updateVertexConfig: (apiKey: string, baseUrl: string | undefined, config: ProviderKeyConfig) =>
-    updateKey('vertex', apiKey, baseUrl, config),
-  deleteVertexConfig: (apiKey: string, baseUrl?: string, source?: ProviderSource) =>
-    deleteKey('vertex', apiKey, baseUrl, source),
+  createVertexRegionConfigs: (configs: ProviderKeyConfig[]) => createKeys('vertex', configs),
+  updateVertexConfig: (
+    apiKey: string,
+    baseUrl: string | undefined,
+    config: ProviderKeyConfig,
+    expectedRevision?: string
+  ) => updateKey('vertex', apiKey, baseUrl, config, expectedRevision),
+  deleteVertexConfig: (
+    apiKey: string,
+    baseUrl?: string,
+    source?: ProviderSource,
+    config?: ProviderKeyConfig
+  ) => deleteKey('vertex', apiKey, baseUrl, source, config),
+  async testVertexModel(config: ProviderKeyConfig, model: string, signal: AbortSignal) {
+    const { source, authIndex, projectId, location } = config;
+    if (!source || !authIndex || !projectId || !location) throw conflict();
+    const snapshot = await getVertexSnapshot(signal);
+    if (!snapshot.etag) throw conflict();
+    locateProviderKey(snapshot.groups, source, authIndex);
+    signal.throwIfAborted();
+    snapshot.assertConnection();
+    const result = await vertexRegionsApi.testModel(authIndex, model, snapshot.etag, signal);
+    if (
+      result.authIndex !== authIndex ||
+      result.model !== model ||
+      result.projectId !== projectId ||
+      result.location !== location ||
+      `"${result.revision}"` !== snapshot.etag
+    ) {
+      throw conflict();
+    }
+    return result;
+  },
   async getMetaConfigs() {
     return normalizeProviderGroups(await getGroups('meta')) as ProviderKeyConfig[];
   },

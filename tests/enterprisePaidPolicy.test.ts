@@ -5,7 +5,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { readFileSync } from 'node:fs';
 import { normalizeEnterpriseModelPolicy } from '@/services/api/enterpriseAccounts';
-import { authFilesApi } from '@/services/api/authFiles';
+import { authFilesApi, normalizeAuthFileModelsSnapshot } from '@/services/api/authFiles';
 import { apiClient } from '@/services/api/client';
 import {
   ENTERPRISE_MODEL_POLICIES,
@@ -173,7 +173,7 @@ describe('Enterprise mandatory subscription model limits', () => {
       subscription: { ...pending.subscription, freeTrial: true },
     };
     draft.mode = 'argon_only';
-    expect(enterprisePolicyPreview(draft, unrestrictedTrial, ['gemini-4-argon'])).toBeNull();
+    expect(enterprisePolicyPreview(draft, unrestrictedTrial, ['gemini-4-argon'])).toEqual([]);
     expect(
       enterprisePolicyPreview(draft, unrestrictedTrial, ['gemini-4-argon', 'gemini-4-carbon'])
     ).toEqual([]);
@@ -203,7 +203,7 @@ describe('Enterprise mandatory subscription model limits', () => {
     }
   });
 
-  test('retains legacy overrides and trial media while Hydrogen uses explicit backend restrictions', () => {
+  test('retains trial media while filtering the Gemini 4 family from previews', () => {
     const legacy = snapshot({
       enforced_allowed_models: undefined,
       enforced_reason: undefined,
@@ -220,13 +220,11 @@ describe('Enterprise mandatory subscription model limits', () => {
       subscription: { status: 'ok', edition: 'enterprise_plus', free_trial: true },
     });
     expect(enterprisePolicyPreview(readEnterprisePolicy({}), trial, [])).toEqual(
-      catalog.filter(
-        (id) => !['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'auto'].includes(id)
-      )
+      catalog.filter((id) => !id.startsWith('gemini-4-') && id !== 'auto')
     );
     expect(
       enterprisePolicyPreview(readEnterprisePolicy({ model_policy: 'catalog' }), trial, [])
-    ).toEqual(catalog.filter((id) => id !== 'gemini-4-hydrogen' && id !== 'auto'));
+    ).toEqual(catalog.filter((id) => !id.startsWith('gemini-4-') && id !== 'auto'));
   });
 
   test('retains paid and trial restrictions while using a stale confirmed subscription', () => {
@@ -248,7 +246,7 @@ describe('Enterprise mandatory subscription model limits', () => {
     );
   });
 
-  test('Hydrogen follows the paid model group and is unavailable in every trial mode', () => {
+  test('Hydrogen follows the paid model group and the trial All Models switch', () => {
     const blocked = snapshot({ enforced_excluded_models: ['gemini-4-hydrogen'] });
     expect(blocked.enforcedExcludedModels).toEqual(['gemini-4-hydrogen']);
     expect(enterpriseEnforcedModelAllowed(blocked, 'gemini-4-hydrogen')).toBe(false);
@@ -264,6 +262,13 @@ describe('Enterprise mandatory subscription model limits', () => {
       });
       expect(enterprisePolicyPreview(draft, trial, [])).not.toContain('gemini-4-hydrogen');
       expect(enterprisePolicyModelSelectable('gemini-4-hydrogen', trial, [])).toBe(false);
+      const enabledTrial = snapshot({
+        all_models_enabled: true,
+        enforced_allowed_models: null,
+        enforced_reason: '',
+        subscription: { status: 'ok', edition: 'business_standard', free_trial: true },
+      });
+      expect(enterprisePolicyPreview(draft, enabledTrial, [])).toContain('gemini-4-hydrogen');
     }
     const excluded = readEnterprisePolicy({ model_policy: 'exclude_argon' });
     expect(enterprisePolicyPreview(excluded, snapshot(), [])).not.toContain('gemini-4-argon');
@@ -398,6 +403,55 @@ describe('Enterprise mandatory subscription model limits', () => {
     expect(content).toMatch(/<button[^>]*disabled=""[^>]*aria-label="[^"]*flash-alias/);
     expect(isEnterpriseModelExcluded(policyFile(), 'gemini-3.8-flash')).toBe(true);
     expect(isEnterpriseModelExcluded(policyFile(), 'gemini-4-argon')).toBe(false);
+  });
+
+  test('hides trial Gemini 4 catalog rows and aliases when All Models is off', async () => {
+    const { i18n } = await translations();
+    const neon = 'gemini-4-neon';
+    const hydrogen = 'gemini-4-hydrogen';
+    const flash = 'gemini-3.8-flash';
+    for (const enabled of [undefined, true, false]) {
+      const modelsSnapshot = normalizeAuthFileModelsSnapshot({
+        models: [{ id: 'team/advanced', upstream_model: hydrogen }, { id: flash }],
+        model_policy_supported: true,
+        catalog_models: [{ id: neon, allowed: false }],
+        model_policy_state: {
+          all_models_enabled: enabled,
+          status: 'ok',
+          catalog_known: true,
+          catalog_models: [hydrogen, neon, flash].map((id) => ({ id, allowed: id !== neon })),
+          effective_models: [hydrogen, flash],
+          subscription: { status: 'ok', edition: 'edu_pro', free_trial: true },
+        },
+      });
+      const file = policyFile(modelsSnapshot.modelPolicyState);
+      expect(modelsSnapshot.models.map(({ id }) => id)).toEqual(
+        enabled ? ['team/advanced', flash, neon] : [flash]
+      );
+      expect(isEnterpriseModelExcluded(file, hydrogen)).toBe(!enabled);
+      const content = renderToStaticMarkup(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(AuthFileModelsModal, {
+            open: true,
+            fileName: file.name,
+            fileType: 'gemini-enterprise',
+            file,
+            loading: false,
+            error: null,
+            models: modelsSnapshot.models,
+            excluded: {},
+            testsEnabled: true,
+            onClose: () => {},
+            onCopyText: () => {},
+          })
+        )
+      );
+      expect(content).toContain(flash);
+      expect(content.includes('team/advanced')).toBe(Boolean(enabled));
+      expect(content.includes(neon)).toBe(Boolean(enabled));
+    }
   });
 
   test('shows paid enforcement and manual subscription pauses in all six languages', async () => {

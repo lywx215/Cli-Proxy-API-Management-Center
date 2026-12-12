@@ -1,7 +1,10 @@
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
-import { enterpriseRegionOptions } from '@/features/authFiles/enterpriseResources';
+import {
+  ENTERPRISE_REGIONS,
+  enterpriseRegionOptions,
+} from '@/features/authFiles/enterpriseResources';
 import { Button } from '@/components/ui/Button';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { GEMINI_ENTERPRISE_CALLBACK_URL } from '@/services/api/geminiEnterprise';
@@ -89,7 +92,11 @@ export function GeminiEnterpriseSettings({
           )}
           {!config.renewal && (
             <>
-              <p className={styles.hint}>{t('gemini_enterprise.auto_resources_hint')}</p>
+              <p className={styles.hint}>
+                {t('gemini_enterprise.auto_resources_hint', {
+                  regions: ENTERPRISE_REGIONS.join(', '),
+                })}
+              </p>
               <ToggleSwitch
                 checked={config.manualResources}
                 onChange={config.setManualResources}

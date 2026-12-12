@@ -75,6 +75,7 @@ import {
 import { getSponsorProviderDefinition, type SponsorProtocolUrls } from './sponsorDefinitions';
 import { runSponsorMutationWithRecovery } from './sponsorMutationRecovery';
 import type { RawConfigSection } from '@/types/config';
+import { normalizeVertexLocation, vertexModelAlias } from './vertexRegions';
 
 export interface UseProviderWorkbenchResult {
   connected: boolean;
@@ -87,6 +88,11 @@ export interface UseProviderWorkbenchResult {
 
   createProvider: (brand: ProviderBrand, input: ProviderEntryFormInput) => Promise<void>;
   updateProvider: (resource: ProviderResource, input: ProviderEntryFormInput) => Promise<void>;
+  applyVertexModelSuggestions: (
+    resource: ProviderResource,
+    additions: ModelAlias[],
+    revision: string
+  ) => Promise<void>;
   deleteProvider: (resource: ProviderResource) => Promise<void>;
   toggleDisabled: (resource: ProviderResource, disabled: boolean) => Promise<void>;
   mutating: boolean;
@@ -202,6 +208,22 @@ const buildProviderKeyConfig = (
     next.fingerprintProfile = input.fingerprintProfile?.trim() || undefined;
   }
   return next;
+};
+
+const buildVertexRegionConfigs = (
+  input: ProviderEntryFormInput,
+  existing?: ProviderKeyConfig
+): ProviderKeyConfig[] => {
+  const projectId = input.vertexProject?.projectId.trim();
+  return (input.vertexProject?.routes ?? []).map(({ location, models }) => ({
+    ...buildProviderKeyConfig('vertex', { ...input, baseUrl: '', models: [] }, existing),
+    projectId,
+    location: normalizeVertexLocation(location),
+    models: buildModelAliases(models).map((model) => ({
+      ...model,
+      alias: model.alias || vertexModelAlias(model.name, location),
+    })),
+  }));
 };
 
 const buildOpenAIConfig = (
@@ -739,9 +761,13 @@ export function useProviderWorkbench(): UseProviderWorkbenchResult {
             buildProviderKeyConfig('claude', input) as ProviderKeyConfig
           );
         } else if (brand === 'vertex') {
-          await providersApi.createVertexConfig(
-            buildProviderKeyConfig('vertex', input) as ProviderKeyConfig
-          );
+          if (input.vertexProject) {
+            await providersApi.createVertexRegionConfigs(buildVertexRegionConfigs(input));
+          } else {
+            await providersApi.createVertexConfig(
+              buildProviderKeyConfig('vertex', input) as ProviderKeyConfig
+            );
+          }
         } else if (brand === 'openaiCompatibility') {
           await providersApi.createOpenAIProvider(buildOpenAIConfig(input));
         } else if (
@@ -811,10 +837,13 @@ export function useProviderWorkbench(): UseProviderWorkbenchResult {
           );
         } else if (brand === 'vertex' && selector.brand === 'vertex') {
           const existing = resource.raw as ProviderKeyConfig;
+          const desired = input.vertexProject
+            ? buildVertexRegionConfigs(input, existing)[0]
+            : (buildProviderKeyConfig('vertex', input, existing) as ProviderKeyConfig);
           await providersApi.updateVertexConfig(
             selector.apiKey,
             selector.baseUrl,
-            buildProviderKeyConfig('vertex', input, existing) as ProviderKeyConfig
+            desired
           );
         } else if (brand === 'openaiCompatibility' && selector.brand === 'openaiCompatibility') {
           await providersApi.updateOpenAIProvider(
@@ -837,6 +866,27 @@ export function useProviderWorkbench(): UseProviderWorkbenchResult {
       }
     },
     [persistSponsorConfig, refetch]
+  );
+
+  const applyVertexModelSuggestions = useCallback(
+    async (resource: ProviderResource, additions: ModelAlias[], revision: string) => {
+      const { selector } = resource;
+      if (selector.brand !== 'vertex' || !additions.length) return;
+      const current = resource.raw as ProviderKeyConfig;
+      setMutating(true);
+      try {
+        await providersApi.updateVertexConfig(
+          selector.apiKey,
+          selector.baseUrl,
+          { ...current, models: [...(current.models ?? []), ...additions] },
+          revision
+        );
+        await refetch();
+      } finally {
+        setMutating(false);
+      }
+    },
+    [refetch]
   );
 
   const deleteProvider = useCallback(
@@ -893,10 +943,12 @@ export function useProviderWorkbench(): UseProviderWorkbenchResult {
           const next = (config?.claudeApiKeys ?? []).filter((_, i) => i !== sel.index);
           updateConfigValue('claude-api-key', next);
         } else if (sel.brand === 'vertex') {
+          const current = resource.raw as ProviderKeyConfig;
           await providersApi.deleteVertexConfig(
             sel.apiKey,
             sel.baseUrl,
-            (resource.raw as ProviderKeyConfig).source
+            current.source,
+            current
           );
           const next = (config?.vertexApiKeys ?? []).filter((_, i) => i !== sel.index);
           updateConfigValue('vertex-api-key', next);
@@ -1041,6 +1093,7 @@ export function useProviderWorkbench(): UseProviderWorkbenchResult {
     refetch,
     createProvider,
     updateProvider,
+    applyVertexModelSuggestions,
     deleteProvider,
     toggleDisabled,
     mutating,

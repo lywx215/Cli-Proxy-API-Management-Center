@@ -26,6 +26,7 @@ import {
 import { requireManagementObject } from './managementResponse';
 import type { EnterpriseModelPolicyState } from '@/types/authFile';
 import type { AuthFileModelItem } from '@/features/authFiles/constants';
+import { enterpriseHidesTrialModel } from '@/features/authFiles/enterpriseModelPolicy';
 
 type AuthFileStatusResponse = { status: string; disabled: boolean };
 export type AuthFileLookup = { name: string; authIndex?: string };
@@ -569,11 +570,21 @@ export type AuthFileModelsSnapshot = {
 
 export function normalizeAuthFileModelsSnapshot(data: unknown): AuthFileModelsSnapshot {
   requireManagementObject(data);
-  const models = data.models ?? data['models'];
+  const modelPolicyState = normalizeEnterpriseModelPolicy(data.model_policy_state);
+  const models = data.models;
   const result = Array.isArray(models)
     ? models
         .filter(isRecord)
-        .filter((entry) => typeof entry.id === 'string' && entry.test_candidate !== true && entry.business_registered !== false)
+        .filter(
+          (entry) =>
+            typeof entry.id === 'string' &&
+            entry.test_candidate !== true &&
+            entry.business_registered !== false &&
+            !enterpriseHidesTrialModel(
+              modelPolicyState,
+              typeof entry.upstream_model === 'string' ? entry.upstream_model : entry.id
+            )
+        )
     : [];
   const seen = new Set(result.map((entry) => entry.id));
   if (data.model_policy_supported === true && Array.isArray(data.catalog_models)) {
@@ -582,6 +593,7 @@ export function normalizeAuthFileModelsSnapshot(data: unknown): AuthFileModelsSn
         !isRecord(entry) ||
         typeof entry.id !== 'string' ||
         seen.has(entry.id) ||
+        enterpriseHidesTrialModel(modelPolicyState, entry.id) ||
         entry.allowed !== false
       )
         continue;
@@ -611,7 +623,7 @@ export function normalizeAuthFileModelsSnapshot(data: unknown): AuthFileModelsSn
   }));
   return {
     models: businessModels,
-    modelPolicyState: normalizeEnterpriseModelPolicy(data.model_policy_state),
+    modelPolicyState,
     revision: enterpriseRevision(data.revision),
   };
 }

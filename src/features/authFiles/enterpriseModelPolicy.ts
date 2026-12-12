@@ -13,6 +13,32 @@ function isConfirmedPaid(snapshot?: EnterpriseModelPolicyState): boolean {
   );
 }
 
+function isConfirmedTrial(snapshot?: EnterpriseModelPolicyState): boolean {
+  const subscription = snapshot?.subscription;
+  return (
+    (subscription?.status === 'ok' || subscription?.status === 'stale') &&
+    subscription.freeTrial === true
+  );
+}
+
+function upstreamModelName(model: string): string {
+  return model
+    .trim()
+    .replace(/^.*\//, '')
+    .replace(/\([^()]*\)$/, '');
+}
+
+export function enterpriseHidesTrialModel(
+  snapshot: EnterpriseModelPolicyState | undefined,
+  model: string
+): boolean {
+  return (
+    snapshot?.subscription.freeTrial === true &&
+    snapshot.allModelsEnabled !== true &&
+    /^gemini-4(?:$|[-.])/i.test(upstreamModelName(model))
+  );
+}
+
 export function enterpriseModelPolicyLabel(mode: string, snapshot?: EnterpriseModelPolicyState) {
   const paidGroup =
     isConfirmedPaid(snapshot) && (mode === 'argon_only' || mode === 'exclude_argon');
@@ -52,7 +78,7 @@ export function readEnterprisePolicy(value: Record<string, unknown>): Enterprise
 }
 
 export function enterprisePolicyRoutingPaused(snapshot?: EnterpriseModelPolicyState): boolean {
-  if (!snapshot || snapshot.argonForceEnabled) return false;
+  if (!snapshot || enterpriseForcesArgon(snapshot, ARGON_FAMILY_MODELS[0])) return false;
   if (
     snapshot.status === 'blocked' ||
     (!snapshot.allModelsEnabled &&
@@ -88,6 +114,7 @@ export function enterpriseForcesArgon(
 ): boolean {
   return (
     snapshot?.argonForceEnabled === true &&
+    isConfirmedPaid(snapshot) &&
     ARGON_FAMILY_MODELS.includes(model.replace(/^models\//, ''))
   );
 }
@@ -96,8 +123,20 @@ export function enterpriseEnforcedModelAllowed(
   snapshot: EnterpriseModelPolicyState | undefined,
   model: string
 ): boolean {
-  if (model === ENTERPRISE_HYDROGEN_MODEL && !isConfirmedPaid(snapshot)) return false;
-  if (snapshot?.enforcedExcludedModels?.includes(model)) return false;
+  const upstream = upstreamModelName(model);
+  if (enterpriseHidesTrialModel(snapshot, upstream)) return false;
+  if (
+    upstream.toLowerCase() === ENTERPRISE_HYDROGEN_MODEL &&
+    !isConfirmedPaid(snapshot) &&
+    !(isConfirmedTrial(snapshot) && snapshot?.allModelsEnabled === true)
+  )
+    return false;
+  if (
+    isModelExcluded(upstream, 'gemini-enterprise', {
+      'gemini-enterprise': snapshot?.enforcedExcludedModels ?? [],
+    })
+  )
+    return false;
   return (
     !Array.isArray(snapshot?.enforcedAllowedModels) ||
     snapshot.enforcedAllowedModels.includes(model)
@@ -150,6 +189,7 @@ function policyAllowsModel(
       mode === 'exclude_argon' ||
       (mode === 'custom' && allowed) ||
       excluded.length > 0 ||
+      isConfirmedTrial(snapshot) ||
       (snapshot.enforcedExcludedModels?.length ?? 0) > 0 ||
       Array.isArray(snapshot.enforcedAllowedModels)) &&
     isAutoModel(id)
@@ -217,7 +257,7 @@ export function enterprisePolicyPreview(
   const allModels = snapshot?.allModelsEnabled === true;
   const allowed =
     !allModels && draft.whitelistEnabled ? parseEnterpriseAllowedModels(draft.allowedText) : null;
-  const forced = snapshot?.argonForceEnabled ? ARGON_FAMILY_MODELS : [];
+  const forced = ARGON_FAMILY_MODELS.filter((id) => enterpriseForcesArgon(snapshot, id));
   if (draft.mode === 'custom' && allowed?.length === 0) return forced;
   if (!snapshot) return null;
   let effective: string = allModels ? 'catalog' : draft.mode;
@@ -226,10 +266,6 @@ export function enterprisePolicyPreview(
     const subscription = snapshot.subscription;
     if (subscription.status !== 'ok' && subscription.status !== 'stale') return forced;
     effective = 'catalog';
-    if (subscription.freeTrial === true) {
-      if (subscription.edition === 'business_standard') effective = 'argon_only';
-      if (subscription.edition === 'enterprise_plus') effective = 'exclude_argon';
-    }
   }
   excluded = [...excluded, ...snapshot.globalExcludedModels];
   const allows = (id: string) => policyAllowsModel(id, effective, allowed, excluded, snapshot);
@@ -246,7 +282,7 @@ export function enterprisePolicyPreview(
   const models = snapshot.catalogModels
     .filter(
       (entry) =>
-        !snapshot.enforcedExcludedModels?.length ||
+        (!snapshot.enforcedExcludedModels?.length && !isConfirmedTrial(snapshot)) ||
         entry.displayName?.trim().toLowerCase() !== 'auto'
     )
     .map((entry) => entry.id)

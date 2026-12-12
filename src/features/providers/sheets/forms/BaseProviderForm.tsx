@@ -19,6 +19,7 @@ import {
 } from '@/components/excludedModels';
 import { hasDisableAllModelsRule } from '@/components/providers/utils';
 import type { GeminiKeyConfig, OpenAIProviderConfig, ProviderKeyConfig } from '@/types';
+import type { VertexRegionCatalog } from '@/services/api/vertexRegions';
 import type { ModelInfo } from '@/utils/models';
 import { PROVIDER_DESCRIPTORS } from '../../descriptors';
 import { mergeDiscoveredModels } from '../../modelEntries';
@@ -42,6 +43,13 @@ import { readModelOptions, validateModelOptions } from '../../modelOptions';
 import { RuntimePolicyEditor } from './RuntimePolicyEditor';
 import { ProviderBehaviorEditor } from './ProviderBehaviorEditor';
 import { pickProviderBehavior } from '../../providerBehavior';
+import {
+  isVertexLocation,
+  isVertexModelId,
+  isVertexProjectId,
+  normalizeVertexLocation,
+} from '../../vertexRegions';
+import { VertexRegionFields } from './VertexRegionFields';
 
 /** 模块级常量，免得每次渲染都给 picker 一个新数组引用。 */
 const DISABLE_ALL_RULES = [DISABLE_ALL_RULE];
@@ -52,6 +60,7 @@ interface BaseProviderFormProps {
   mode: 'create' | 'edit';
   mutating: boolean;
   formId: string;
+  vertexCatalog?: VertexRegionCatalog | null;
   onSubmit: (input: ProviderEntryFormInput) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
 }
@@ -161,6 +170,18 @@ function buildInitialForm(
   const cfg = raw as GeminiKeyConfig & ProviderKeyConfig;
   const disabled = hasDisableAllModelsRule(cfg.excludedModels);
   const excludedList = stripDisableAllRule(cfg.excludedModels);
+  const models = (cfg.models ?? []).map((m) => ({
+    sourceIndex: m.sourceIndex,
+    name: m.name,
+    alias: m.alias ?? '',
+    priority: m.priority,
+    thinkingJson: formatJsonObject(m.thinking),
+    ...readModelOptions(m),
+  }));
+  const vertexProject =
+    brand === 'vertex' && cfg.projectId && cfg.location
+      ? { projectId: cfg.projectId, routes: [{ location: cfg.location, models }] }
+      : undefined;
   return {
     // Keep the API key blank in edit mode. Pre-filling the real key makes this
     // password field a browser-autofill target (the saved management key can
@@ -177,16 +198,8 @@ function buildInitialForm(
     ...pickProviderBehavior(cfg, brand),
     priority: cfg.priority,
     weight: cfg.weight,
-    models: cfg.models?.length
-      ? cfg.models.map((m) => ({
-          sourceIndex: m.sourceIndex,
-          name: m.name,
-          alias: m.alias ?? '',
-          priority: m.priority,
-          thinkingJson: formatJsonObject(m.thinking),
-          ...readModelOptions(m),
-        }))
-      : [emptyModel()],
+    models: vertexProject ? [] : models.length ? models : [emptyModel()],
+    vertexProject,
     headers: cfg.headers
       ? Object.entries(cfg.headers).map(([k, v]) => ({ key: k, value: String(v) }))
       : [emptyHeader()],
@@ -224,6 +237,7 @@ export function BaseProviderForm({
   mode,
   mutating,
   formId,
+  vertexCatalog = null,
   onSubmit,
   onDirtyChange,
 }: BaseProviderFormProps) {
@@ -375,7 +389,24 @@ export function BaseProviderForm({
   };
 
   const validate = (): string | null => {
-    const modelError = validateModelOptions(form.models);
+    const vertexProject = form.vertexProject;
+    if (vertexProject) {
+      const locations = vertexProject.routes.map(({ location }) => normalizeVertexLocation(location));
+      if (!isVertexProjectId(vertexProject.projectId)) return t('vertex_regions.invalid_project_id');
+      if (
+        !locations.length ||
+        (mode === 'edit' && locations.length !== 1) ||
+        locations.some((location) => !isVertexLocation(location)) ||
+        new Set(locations).size !== locations.length
+      ) {
+        return t('vertex_regions.invalid_locations');
+      }
+    }
+    const models = vertexProject ? vertexProject.routes.flatMap((route) => route.models) : form.models;
+    if (vertexProject && models.some((model) => model.name.trim() && !isVertexModelId(model.name))) {
+      return t('vertex_regions.invalid_model_id');
+    }
+    const modelError = validateModelOptions(models);
     if (modelError) return t(modelError);
     if (form.runtimePolicy) {
       const policyError = validateRuntimePolicy(
@@ -560,7 +591,17 @@ export function BaseProviderForm({
           </div>
         ) : null}
 
-        {descriptor.supportsBaseUrl ? (
+        {brand === 'vertex' ? (
+          <VertexRegionFields
+            catalog={vertexCatalog}
+            project={form.vertexProject}
+            creating={mode === 'create'}
+            disabled={mutating}
+            onChange={(value) => updateField('vertexProject', value)}
+          />
+        ) : null}
+
+        {descriptor.supportsBaseUrl && !form.vertexProject ? (
           <div className={styles.field}>
             <label className={styles.label} htmlFor={`${fid}-baseUrl`}>
               {t('providersPage.form.baseUrl')}
@@ -845,7 +886,7 @@ export function BaseProviderForm({
         </Collapsible>
       ) : null}
 
-      {descriptor.supportsModels ? (
+      {descriptor.supportsModels && !form.vertexProject ? (
         <Collapsible
           label={t('providersPage.form.modelsSection')}
           hint={`${existingModelNames.size}`}

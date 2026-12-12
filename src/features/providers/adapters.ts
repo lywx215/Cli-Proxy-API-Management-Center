@@ -138,7 +138,14 @@ export function claudeToResource(config: ProviderKeyConfig, index: number): Prov
 }
 
 export function vertexToResource(config: ProviderKeyConfig, index: number): ProviderResource {
-  return providerKeyToResource('vertex', config, index);
+  const resource = providerKeyToResource('vertex', config, index);
+  if (!config.projectId || !config.location) return resource;
+  return {
+    ...resource,
+    id: config.authIndex ? `vertex:${config.authIndex}` : resource.id,
+    projectId: config.projectId,
+    location: config.location,
+  };
 }
 
 export function openaiToResource(config: OpenAIProviderConfig, index: number): ProviderResource {

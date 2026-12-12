@@ -85,6 +85,8 @@ export interface GeminiKeyConfig extends ProviderRuntimePolicy {
 export interface ProviderKeyConfig extends ProviderRuntimePolicy, ProviderBehaviorOptions {
   source?: ProviderSource;
   apiKey: string;
+  projectId?: string;
+  location?: string;
   priority?: number;
   weight?: number;
   prefix?: string;

@@ -3,10 +3,12 @@ import { apiClient } from '../src/services/api/client';
 import { providersApi } from '../src/services/api/providers';
 
 const originalGet = apiClient.get;
+const originalGetRaw = apiClient.getRaw;
 const originalPut = apiClient.put;
 
 afterEach(() => {
   apiClient.get = originalGet;
+  apiClient.getRaw = originalGetRaw;
   apiClient.put = originalPut;
 });
 
@@ -14,6 +16,10 @@ describe('provider model thinking config', () => {
   test('serializes thinking overrides for Vertex models', async () => {
     let putData: unknown;
     apiClient.get = (async () => ({ 'api-keys': { vertex: [] } })) as typeof apiClient.get;
+    apiClient.getRaw = (async (url: string) => ({
+      data: await apiClient.get(url),
+      headers: { etag: '"fixture"' },
+    })) as typeof apiClient.getRaw;
     apiClient.put = (async (_url: string, data?: unknown) => {
       putData = data;
       return undefined;

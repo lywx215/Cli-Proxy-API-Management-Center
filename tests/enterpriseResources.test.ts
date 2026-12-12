@@ -6,10 +6,12 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { apiClient } from '@/services/api/client';
 import { geminiEnterpriseApi } from '@/services/api/geminiEnterprise';
+import { oauthApi } from '@/services/api/oauth';
 import { normalizeAuthFilesResponse } from '@/services/api/authFiles';
 import { InvalidManagementResponseError } from '@/services/api/managementResponse';
 import { GeminiEnterpriseRegionEditor } from '@/features/authFiles/components/GeminiEnterpriseRegionEditor';
 import {
+  ENTERPRISE_REGIONS,
   enterpriseResources,
   enterpriseRegionEndpoint,
   enterpriseRegionOptions,
@@ -39,6 +41,7 @@ const saved = {
   status: 'ok',
   gemini_enterprise: { project_id: '123', location: 'us', engine_id: 'us-app' },
 };
+const newRegions = ['br', 'asia-northeast1', 'europe-west2'];
 
 describe('Gemini Enterprise region editor', () => {
   test('offers official regions, retains existing bindings and never derives arbitrary domains', () => {
@@ -51,6 +54,7 @@ describe('Gemini Enterprise region editor', () => {
       'in',
       'kr',
       'sg',
+      ...newRegions,
     ]);
     expect(enterpriseRegionOptions('existing-region').map((option) => option.value)).toEqual([
       'existing-region',
@@ -62,6 +66,7 @@ describe('Gemini Enterprise region editor', () => {
       'in',
       'kr',
       'sg',
+      ...newRegions,
     ]);
     expect(enterpriseResources(undefined)).toMatchObject({
       location: 'global',
@@ -79,6 +84,11 @@ describe('Gemini Enterprise region editor', () => {
     expect(enterpriseRegionEndpoint('in')).toBe('https://in-discoveryengine.googleapis.com');
     expect(enterpriseRegionEndpoint('kr')).toBe('https://kr-discoveryengine.googleapis.com');
     expect(enterpriseRegionEndpoint('sg')).toBe('https://sg-discoveryengine.googleapis.com');
+    for (const region of newRegions) {
+      expect(enterpriseRegionEndpoint(region)).toBe(
+        `https://${region}-discoveryengine.googleapis.com`
+      );
+    }
     expect(enterpriseRegionEndpoint('global')).toBe('https://discoveryengine.googleapis.com');
     expect(enterpriseRegionEndpoint('evil.test')).toBe('https://discoveryengine.googleapis.com');
   });
@@ -106,13 +116,13 @@ describe('Gemini Enterprise region editor', () => {
       endpoint: enterpriseRegionEndpoint('eu'),
     });
     expect(enterpriseQuotaKey(normalized)).not.toBe(enterpriseQuotaKey(file));
-    const regionKeys = ['global', 'us', 'eu', 'ca', 'au', 'in'].map((location) =>
+    const regionKeys = ENTERPRISE_REGIONS.map((location) =>
       enterpriseQuotaKey({
         ...file,
         geminiEnterprise: { ...file.geminiEnterprise!, location },
       })
     );
-    expect(new Set(regionKeys).size).toBe(6);
+    expect(new Set(regionKeys).size).toBe(ENTERPRISE_REGIONS.length);
     const older = normalizeAuthFilesResponse({
       files: [{ name: 'older.json', gemini_enterprise: { location: 'global' } }],
     }).files[0];
@@ -146,6 +156,68 @@ describe('Gemini Enterprise region editor', () => {
       patch.mockRestore();
     }
   });
+
+  for (const location of newRegions) {
+    test(`round-trips ${location} through manual OAuth and the v8 credential editor`, async () => {
+      const resources = { ...expected, location, engineId: 'regional-app' };
+      const wireResources = serializeEnterpriseResources(resources);
+      const endpoint = enterpriseRegionEndpoint(location);
+      const get = spyOn(apiClient, 'get').mockResolvedValue({
+        state: 'fixture-state',
+        resource_inputs_supported: true,
+      });
+      const patch = spyOn(apiClient, 'patch').mockResolvedValue({
+        status: 'ok',
+        gemini_enterprise: { ...wireResources, endpoint },
+      });
+      try {
+        await oauthApi.startAuth('gemini-enterprise', undefined, {
+          geminiEnterprise: {
+            ...resources,
+            clientId: 'fixture-client',
+            clientSecretEnv: '',
+            discoverResources: false,
+          },
+        });
+        expect(get).toHaveBeenCalledWith('/oauth/auth-url', {
+          params: {
+            ...wireResources,
+            provider: 'gemini-enterprise',
+            is_webui: true,
+            auto_discover_resources: false,
+            client_id: 'fixture-client',
+            client_secret_env: '',
+          },
+        });
+        await geminiEnterpriseApi.updateResources(file, resources, expected);
+        expect(patch).toHaveBeenCalledWith(
+          '/credentials/gemini-enterprise/resources',
+          {
+            name: file.name,
+            auth_index: file.authIndex,
+            expected: serializeEnterpriseResources(expected),
+            resources: wireResources,
+          },
+          { signal: undefined }
+        );
+        const reloaded = normalizeAuthFilesResponse({
+          files: [
+            {
+              name: file.name,
+              type: 'gemini-enterprise',
+              auth_index: file.authIndex,
+              gemini_enterprise: { ...wireResources, endpoint },
+            },
+          ],
+        }).files[0];
+        expect(enterpriseResources(reloaded.geminiEnterprise)).toEqual(resources);
+        expect(reloaded.geminiEnterprise?.endpoint).toBe(endpoint);
+      } finally {
+        get.mockRestore();
+        patch.mockRestore();
+      }
+    });
+  }
 
   test('rejects invalid server responses and does not hide conflicts', async () => {
     const patch = spyOn(apiClient, 'patch').mockResolvedValue('<html>wrong address</html>');
@@ -212,7 +284,10 @@ describe('Gemini Enterprise region editor', () => {
       expect(markup).toContain(enterpriseRegionEndpoint('global'));
       expect(markup).not.toContain('never-display-token');
       expect(markup).not.toContain('gemini_enterprise.');
-      for (const region of ['ca', 'au', 'in', 'kr', 'sg']) {
+      const discoveryHint = i18n.t('gemini_enterprise.auto_resources_hint', {
+        regions: ENTERPRISE_REGIONS.join(', '),
+      });
+      for (const region of ['ca', 'au', 'in', 'kr', 'sg', ...newRegions]) {
         const regionalMarkup = renderToStaticMarkup(
           createElement(
             I18nextProvider,
@@ -224,7 +299,7 @@ describe('Gemini Enterprise region editor', () => {
           )
         );
         expect(regionalMarkup).toContain(enterpriseRegionEndpoint(region));
-        expect(translations.gemini_enterprise.auto_resources_hint).toContain(region);
+        expect(discoveryHint).toContain(region);
       }
       for (const key of [
         'region_hint',

@@ -11,6 +11,7 @@ import type {
   GeminiEnterpriseQuotaPool,
 } from '@/types/geminiEnterpriseQuota';
 import { isRecord } from '@/utils/helpers';
+import { enterpriseHidesTrialModel } from '@/features/authFiles/enterpriseModelPolicy';
 import {
   normalizeRecentRequestAuthIndex,
   normalizeRecentRequestBuckets,
@@ -180,7 +181,7 @@ export function normalizeEnterpriseModelPolicy(
     ? (value.mode as EnterpriseModelPolicyState['mode'])
     : 'auto';
   const sub = isRecord(value.subscription) ? value.subscription : {};
-  return {
+  const snapshot: EnterpriseModelPolicyState = {
     mode,
     argonForceEnabled: bool(value.argon_force_enabled),
     allModelsEnabled: bool(value.all_models_enabled),
@@ -245,6 +246,13 @@ export function normalizeEnterpriseModelPolicy(
       reason: text(sub.reason),
     },
   };
+  snapshot.effectiveModels = snapshot.effectiveModels.filter(
+    (id) => !enterpriseHidesTrialModel(snapshot, id)
+  );
+  snapshot.catalogModels = snapshot.catalogModels.filter(
+    (entry) => !enterpriseHidesTrialModel(snapshot, entry.id)
+  );
+  return snapshot;
 }
 
 export function normalizeEnterpriseAccount(

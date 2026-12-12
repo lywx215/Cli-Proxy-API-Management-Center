@@ -148,11 +148,13 @@ describe('Enterprise model policy settings and API normalization', () => {
       )
     ).toEqual([]);
     automatic.mode = 'argon_only';
-    expect(enterprisePolicyPreview(automatic, snapshot(), [])).toEqual(['gemini-4-argon']);
+    expect(enterprisePolicyPreview(automatic, snapshot(), [])).toEqual([]);
+    const paid = snapshot({ subscription: { status: 'ok', free_trial: false } });
+    expect(enterprisePolicyPreview(automatic, paid, [])).toEqual(['gemini-4-argon']);
     expect(
-      enterprisePolicyPreview(automatic, snapshot({ global_excluded_models: ['gemini-4-*'] }), [])
+      enterprisePolicyPreview(automatic, { ...paid, globalExcludedModels: ['gemini-4-*'] }, [])
     ).toEqual([]);
-    expect(enterprisePolicyPreview(automatic, snapshot(), ['gemini-4-*'])).toEqual([]);
+    expect(enterprisePolicyPreview(automatic, paid, ['gemini-4-*'])).toEqual([]);
     const custom = readEnterprisePolicy({ model_policy: 'custom', allowed_models: [] });
     expect(enterprisePolicyPreview(custom, snapshot(), [])).toEqual([]);
     expect(enterprisePolicyPreview(custom, undefined, [])).toEqual([]);
@@ -210,7 +212,7 @@ describe('Enterprise model policy settings and API normalization', () => {
           }),
           []
         )
-      ).toEqual(['gemini-4-argon']);
+      ).toEqual(['gemini-3.8-flash']);
       expect(
         enterprisePolicyPreview(
           draft,
@@ -347,7 +349,7 @@ describe('Enterprise model policy settings and API normalization', () => {
     ]);
   });
 
-  test('forced Argon is saved per binding and remains testable when the subscription expires', async () => {
+  test('forced Argon is saved per binding and requires a verified paid subscription for testing', async () => {
     const rawPolicy = {
       mode: 'custom',
       status: 'blocked',
@@ -361,12 +363,21 @@ describe('Enterprise model policy settings and API normalization', () => {
     const policy = snapshot(rawPolicy);
     const file = policyFile(policy);
     file.geminiEnterprise = { ...file.geminiEnterprise, bindingId: 'one', revision: 3 };
-    expect(enterprisePolicyRoutingPaused(policy)).toBe(false);
-    expect(canTestEnterpriseFile(file)).toBe(true);
-    expect(isEnterpriseModelExcluded(file, 'gemini-4-argon')).toBe(false);
+    expect(enterprisePolicyRoutingPaused(policy)).toBe(true);
+    expect(canTestEnterpriseFile(file)).toBe(false);
+    expect(isEnterpriseModelExcluded(file, 'gemini-4-argon')).toBe(true);
     expect(isEnterpriseModelExcluded(file, 'gemini-4-hydrogen')).toBe(true);
     const draft = readEnterprisePolicy({ model_policy: 'custom', allowed_models: [] });
-    expect(enterprisePolicyPreview(draft, policy, ['gemini-4-*'])).toEqual(['gemini-4-argon', 'gemini-4-carbon']);
+    expect(enterprisePolicyPreview(draft, policy, ['gemini-4-*'])).toEqual([]);
+    const paid = snapshot({
+      ...rawPolicy,
+      status: 'ok',
+      subscription: { status: 'ok', free_trial: false },
+    });
+    expect(enterprisePolicyPreview(draft, paid, ['gemini-4-*'])).toEqual([
+      'gemini-4-argon',
+      'gemini-4-carbon',
+    ]);
     const closed = { ...policy, argonForceEnabled: false };
     expect(enterprisePolicyRoutingPaused(closed)).toBe(true);
     expect(enterprisePolicyPreview(draft, closed, [])).toEqual([]);

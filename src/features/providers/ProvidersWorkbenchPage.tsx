@@ -73,6 +73,8 @@ const matchesFilter = (r: ProviderResource, normalized: string): boolean => {
     r.apiKeyPreview,
     r.apiKey,
     r.baseUrl,
+    r.projectId,
+    r.location,
     r.proxyUrl,
     r.prefix,
   ]
